@@ -10,16 +10,29 @@ namespace TcpChatClient;
 
 public partial class MainWindow : Window
 {
+    private static readonly int[] ReconnectDelaysSeconds = [1, 2, 4, 8, 15];
+
     private readonly ChatNetworkClient _network = new();
     private readonly ObservableCollection<ChatMessage> _messages = new();
     private readonly ObservableCollection<RoomInfo> _rooms = new();
     private readonly ObservableCollection<UserInfo> _users = new();
     private readonly ObservableCollection<PollViewModel> _polls = new();
 
+    private CancellationTokenSource? _connectCts;
+    private CancellationTokenSource? _reconnectCts;
+    private TaskCompletionSource<bool>? _loginAttemptTcs;
     private string _username = string.Empty;
     private string _currentRoom = string.Empty;
+    private string _lastHost = string.Empty;
+    private int _lastPort;
+    private string _lastUsername = string.Empty;
+    private string _lastRoom = string.Empty;
     private bool _isLoggedIn;
     private bool _isConnecting;
+    private bool _isReconnecting;
+    private bool _intentionalDisconnect;
+    private bool _loginRejected;
+    private bool _isClosing;
     private bool _suppressRoomSelection;
 
     public MainWindow()
@@ -41,15 +54,31 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (_network.IsConnected)
-        {
-            _ = _network.SendLineAsync("QUIT");
-        }
+        _isClosing = true;
+        _intentionalDisconnect = true;
+        CancelPendingConnect();
+        CancelPendingReconnect();
         _network.Dispose();
     }
 
     private async void ConnectButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isReconnecting)
+        {
+            _intentionalDisconnect = true;
+            CancelPendingReconnect();
+            _network.Disconnect(raiseEvent: false);
+            return;
+        }
+
+        if (_isConnecting)
+        {
+            _intentionalDisconnect = true;
+            CancelPendingConnect();
+            _network.Disconnect(raiseEvent: true, reason: "Connection cancelled.");
+            return;
+        }
+
         if (_isLoggedIn || _network.IsConnected)
         {
             await DisconnectUserAsync();
@@ -61,7 +90,7 @@ public partial class MainWindow : Window
 
     private async void ConnectFields_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && !_isLoggedIn && !_isConnecting)
+        if (e.Key == Key.Enter && !_isLoggedIn && !_isConnecting && !_isReconnecting)
         {
             await ConnectAndLoginAsync();
             e.Handled = true;
@@ -70,7 +99,7 @@ public partial class MainWindow : Window
 
     private async Task ConnectAndLoginAsync()
     {
-        if (_isConnecting)
+        if (_isConnecting || _isReconnecting)
             return;
 
         string host = HostTextBox.Text.Trim();
@@ -94,14 +123,31 @@ public partial class MainWindow : Window
             return;
         }
 
+        _intentionalDisconnect = false;
+        _loginRejected = false;
+        _lastHost = host;
+        _lastPort = port;
+        _lastUsername = username;
+        _lastRoom = string.Empty;
+
         _isConnecting = true;
+        CancelPendingConnect();
+        CancelPendingReconnect();
+        var connectCts = new CancellationTokenSource();
+        _connectCts = connectCts;
+
         SetConnectionUiState(connecting: true, connected: false);
         AppendSystemMessage($"Connecting to {host}:{port} as '{username}'...");
 
         try
         {
-            await _network.ConnectAsync(host, port);
+            await _network.ConnectAsync(host, port, cancellationToken: connectCts.Token);
             await _network.SendLineAsync(Protocol.Encode("LOGIN", username));
+        }
+        catch (OperationCanceledException)
+        {
+            _isConnecting = false;
+            SetConnectionUiState(connecting: false, connected: false);
         }
         catch (Exception ex)
         {
@@ -109,10 +155,38 @@ public partial class MainWindow : Window
             SetConnectionUiState(connecting: false, connected: false);
             AppendErrorMessage($"Could not connect to {host}:{port} — {ex.Message}");
         }
+        finally
+        {
+            if (ReferenceEquals(_connectCts, connectCts))
+                _connectCts = null;
+            connectCts.Dispose();
+        }
+    }
+
+    private void CancelPendingConnect()
+    {
+        var cts = Interlocked.Exchange(ref _connectCts, null);
+        if (cts is null)
+            return;
+
+        try { cts.Cancel(); } catch (ObjectDisposedException) { /* ignore */ }
+    }
+
+    private void CancelPendingReconnect()
+    {
+        var cts = Interlocked.Exchange(ref _reconnectCts, null);
+        if (cts is null)
+            return;
+
+        try { cts.Cancel(); } catch (ObjectDisposedException) { /* ignore */ }
     }
 
     private async Task DisconnectUserAsync()
     {
+        _intentionalDisconnect = true;
+        CancelPendingConnect();
+        CancelPendingReconnect();
+
         try
         {
             if (_network.IsConnected)
@@ -128,52 +202,145 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnNetworkLineReceived(string rawLine)
+    private async Task RunAutoReconnectLoopAsync()
     {
-        if (Dispatcher.HasShutdownStarted)
+        if (_isReconnecting || _intentionalDisconnect || _isClosing)
             return;
+
+        _isReconnecting = true;
+        _loginRejected = false;
+
+        CancelPendingReconnect();
+        var reconnectCts = new CancellationTokenSource();
+        _reconnectCts = reconnectCts;
+
+        int maxAttempts = ReconnectDelaysSeconds.Length;
 
         try
         {
-            Dispatcher.Invoke(() => ProcessServerLine(rawLine));
-        }
-        catch (TaskCanceledException)
-        {
-            // Window closing
-        }
-    }
-
-    private void OnNetworkDisconnected(string reason)
-    {
-        if (Dispatcher.HasShutdownStarted)
-            return;
-
-        try
-        {
-            Dispatcher.Invoke(() =>
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                bool wasActive = _isLoggedIn || _isConnecting;
-                _isLoggedIn = false;
-                _isConnecting = false;
-                _username = string.Empty;
-                _currentRoom = string.Empty;
+                reconnectCts.Token.ThrowIfCancellationRequested();
 
-                _rooms.Clear();
-                _users.Clear();
-                _polls.Clear();
-                UpdatePollsHeader();
-                OnlineUsersHeader.Text = "ONLINE USERS (0)";
+                SetReconnectingUiState(attempt, maxAttempts);
 
-                SetConnectionUiState(connecting: false, connected: false);
-                if (wasActive)
-                    AppendSystemMessage(reason);
-            });
+                int delaySec = ReconnectDelaysSeconds[attempt - 1];
+                await Task.Delay(TimeSpan.FromSeconds(delaySec), reconnectCts.Token);
+
+                var loginTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _loginAttemptTcs = loginTcs;
+
+                try
+                {
+                    await _network.ConnectAsync(_lastHost, _lastPort, cancellationToken: reconnectCts.Token);
+                    await _network.SendLineAsync(Protocol.Encode("LOGIN", _lastUsername));
+
+                    using var loginTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(reconnectCts.Token);
+                    loginTimeoutCts.CancelAfter(5_000);
+
+                    bool loggedIn = await loginTcs.Task.WaitAsync(loginTimeoutCts.Token);
+                    if (loggedIn)
+                    {
+                        return;
+                    }
+
+                    if (_intentionalDisconnect || reconnectCts.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(reconnectCts.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (reconnectCts.IsCancellationRequested || _intentionalDisconnect)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    _network.Disconnect(raiseEvent: false);
+                }
+                finally
+                {
+                    if (ReferenceEquals(_loginAttemptTcs, loginTcs))
+                        _loginAttemptTcs = null;
+                }
+            }
+
+            _isReconnecting = false;
+            SetConnectionUiState(connecting: false, connected: false);
+            AppendSystemMessage($"Could not reconnect after {maxAttempts} attempts. Click Connect to try again.");
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
-            // Window closing
+            _isReconnecting = false;
+            if (!_isClosing)
+            {
+                SetConnectionUiState(connecting: false, connected: false);
+                if (_loginRejected)
+                {
+                    AppendSystemMessage("Login rejected. Change username and try again.");
+                }
+                else
+                {
+                    AppendSystemMessage("Reconnection cancelled.");
+                }
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_reconnectCts, reconnectCts))
+                _reconnectCts = null;
+            reconnectCts.Dispose();
+
+            if (!_isLoggedIn)
+                _isReconnecting = false;
         }
     }
+
+    private void InvokeOnUi(Action action)
+    {
+        if (Dispatcher.HasShutdownStarted)
+            return;
+
+        _ = Dispatcher.InvokeAsync(action);
+    }
+
+    private void OnNetworkLineReceived(string rawLine) =>
+        InvokeOnUi(() => ProcessServerLine(rawLine));
+
+    private void OnNetworkDisconnected(string reason) =>
+        InvokeOnUi(() =>
+        {
+            bool wasLoggedIn = _isLoggedIn;
+            bool wasConnecting = _isConnecting;
+            _isLoggedIn = false;
+            _isConnecting = false;
+            _username = string.Empty;
+            _currentRoom = string.Empty;
+
+            _rooms.Clear();
+            _users.Clear();
+            _polls.Clear();
+            UpdatePollsHeader();
+            OnlineUsersHeader.Text = "ONLINE USERS (0)";
+
+            _loginAttemptTcs?.TrySetResult(false);
+
+            if (_isReconnecting)
+                return;
+
+            if (wasLoggedIn && !_intentionalDisconnect && !_isClosing &&
+                !string.IsNullOrWhiteSpace(_lastHost) &&
+                _lastPort > 0 &&
+                !string.IsNullOrWhiteSpace(_lastUsername))
+            {
+                AppendSystemMessage($"{reason} Attempting to reconnect...");
+                _ = RunAutoReconnectLoopAsync();
+                return;
+            }
+
+            SetConnectionUiState(connecting: false, connected: false);
+            if (wasLoggedIn || wasConnecting)
+                AppendSystemMessage(reason);
+        });
 
     private void ProcessServerLine(string rawLine)
     {
@@ -185,19 +352,52 @@ public partial class MainWindow : Window
         switch (command)
         {
             case "LOGIN_OK" when fields.Count >= 3:
+            {
+                if (_intentionalDisconnect)
+                    return;
+
+                bool wasReconnecting = _isReconnecting;
                 _isConnecting = false;
+                _isReconnecting = false;
                 _isLoggedIn = true;
                 _username = fields[1];
+                _lastUsername = _username;
                 _currentRoom = fields[2];
+
+                string roomToRejoin = (!string.IsNullOrWhiteSpace(_lastRoom) &&
+                                       !string.Equals(_lastRoom, _currentRoom, StringComparison.OrdinalIgnoreCase))
+                    ? _lastRoom
+                    : string.Empty;
+                _lastRoom = _currentRoom;
+
                 _polls.Clear();
                 UpdatePollsHeader();
                 SetConnectionUiState(connecting: false, connected: true);
-                AppendSystemMessage($"Logged in as '{_username}' in #{_currentRoom}. Type /help to see commands.");
+
+                if (wasReconnecting)
+                {
+                    AppendSystemMessage(string.IsNullOrEmpty(roomToRejoin)
+                        ? $"Reconnected as '{_username}' in #{_currentRoom}."
+                        : $"Reconnected as '{_username}'. Returning to #{roomToRejoin}...");
+                }
+                else
+                {
+                    AppendSystemMessage($"Logged in as '{_username}' in #{_currentRoom}. Type /help to see commands.");
+                }
+
+                _loginAttemptTcs?.TrySetResult(true);
                 MessageInputBox.Focus();
+
+                if (!string.IsNullOrEmpty(roomToRejoin))
+                {
+                    _ = _network.SendLineAsync(Protocol.Encode("JOIN_ROOM", roomToRejoin));
+                }
                 break;
+            }
 
             case "JOIN_OK" when fields.Count >= 2:
                 _currentRoom = fields[1];
+                _lastRoom = _currentRoom;
                 _polls.Clear();
                 UpdatePollsHeader();
                 UpdateRoomHeader();
@@ -226,6 +426,28 @@ public partial class MainWindow : Window
                     Timestamp = ts,
                     Header = isOwn ? $"{sender} (you)" : sender,
                     Badge = string.Equals(room, _currentRoom, StringComparison.OrdinalIgnoreCase) ? string.Empty : $"#{room}",
+                    Body = text
+                });
+                break;
+            }
+
+            case "HISTORY" when fields.Count >= 5:
+            {
+                string ts = fields[1];
+                string room = fields[2];
+                string sender = fields[3];
+                string text = fields[4];
+                bool isOwn = string.Equals(sender, _username, StringComparison.OrdinalIgnoreCase);
+                string badge = string.Equals(room, _currentRoom, StringComparison.OrdinalIgnoreCase)
+                    ? "HIST"
+                    : $"#{room} · HIST";
+
+                AddChatMessage(new ChatMessage
+                {
+                    Kind = isOwn ? ChatMessageKind.OwnHistory : ChatMessageKind.History,
+                    Timestamp = ts,
+                    Header = isOwn ? $"{sender} (you)" : sender,
+                    Badge = badge,
                     Body = text
                 });
                 break;
@@ -280,10 +502,21 @@ public partial class MainWindow : Window
 
             case "ERROR" when fields.Count >= 2:
                 AppendErrorMessage(fields[1]);
-                if (!_isLoggedIn && _isConnecting)
+                if (!_isLoggedIn && (_isConnecting || _isReconnecting))
                 {
                     // Login rejected (e.g. duplicate username) — disconnect cleanly so user can retry
-                    _network.Disconnect(raiseEvent: true, reason: "Login rejected. Change username and try again.");
+                    _intentionalDisconnect = true;
+                    _loginRejected = true;
+                    if (_isReconnecting)
+                    {
+                        CancelPendingReconnect();
+                        _loginAttemptTcs?.TrySetResult(false);
+                        _network.Disconnect(raiseEvent: false);
+                    }
+                    else
+                    {
+                        _network.Disconnect(raiseEvent: true, reason: "Login rejected. Change username and try again.");
+                    }
                 }
                 break;
         }
@@ -306,8 +539,7 @@ public partial class MainWindow : Window
                 _rooms.Add(new RoomInfo
                 {
                     Name = name,
-                    UserCount = members,
-                    IsCurrent = string.Equals(name, _currentRoom, StringComparison.OrdinalIgnoreCase)
+                    UserCount = members
                 });
             }
             HighlightCurrentRoom();
@@ -481,7 +713,28 @@ public partial class MainWindow : Window
 
         MessageInputBox.Clear();
 
-        if (text.Equals("/help", StringComparison.OrdinalIgnoreCase))
+        if (text.StartsWith('/'))
+        {
+            await HandleSlashCommandAsync(text);
+            return;
+        }
+
+        if (!_isLoggedIn)
+        {
+            AppendErrorMessage("Connect to a server first.");
+            return;
+        }
+
+        await _network.SendLineAsync(Protocol.Encode("MSG", text));
+    }
+
+    private async Task HandleSlashCommandAsync(string input)
+    {
+        int firstSpace = input.IndexOf(' ');
+        string cmd = (firstSpace < 0 ? input : input[..firstSpace]).ToLowerInvariant();
+        string args = firstSpace < 0 ? string.Empty : input[(firstSpace + 1)..].Trim();
+
+        if (cmd == "/help")
         {
             ShowHelpMessage();
             return;
@@ -493,71 +746,72 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (text.StartsWith("/dm ", StringComparison.OrdinalIgnoreCase))
+        switch (cmd)
         {
-            string rest = text[4..].Trim();
-            int spaceIdx = rest.IndexOf(' ');
-            if (spaceIdx <= 0 || spaceIdx >= rest.Length - 1)
+            case "/dm":
             {
-                AppendErrorMessage("Usage: /dm <username> <message>");
-                return;
+                int spaceIdx = args.IndexOf(' ');
+                if (spaceIdx <= 0 || spaceIdx >= args.Length - 1)
+                {
+                    AppendErrorMessage("Usage: /dm <username> <message>");
+                    return;
+                }
+                string target = args[..spaceIdx].Trim();
+                string body = args[(spaceIdx + 1)..].Trim();
+                await _network.SendLineAsync(Protocol.Encode("DM", target, body));
+                break;
             }
-            string target = rest[..spaceIdx].Trim();
-            string body = rest[(spaceIdx + 1)..].Trim();
-            await _network.SendLineAsync(Protocol.Encode("DM", target, body));
-            return;
-        }
-
-        if (text.StartsWith("/poll ", StringComparison.OrdinalIgnoreCase))
-        {
-            string rest = text[6..].Trim();
-            var parts = rest.Split('|').Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
-            if (parts.Count < 3)
+            case "/poll":
             {
-                AppendErrorMessage("Usage: /poll <question>|<option1>|<option2>[|<option3>...]");
-                return;
+                var parts = args.Split('|').Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+                if (parts.Count < 3)
+                {
+                    AppendErrorMessage("Usage: /poll <question>|<option1>|<option2>[|<option3>...]");
+                    return;
+                }
+                var fields = new List<string> { "POLL_CREATE" };
+                fields.AddRange(parts);
+                await _network.SendLineAsync(Protocol.Encode(fields));
+                break;
             }
-            var fields = new List<string> { "POLL_CREATE" };
-            fields.AddRange(parts);
-            await _network.SendLineAsync(Protocol.Encode(fields));
-            return;
-        }
-
-        if (text.StartsWith("/vote ", StringComparison.OrdinalIgnoreCase))
-        {
-            string[] parts = text[6..].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 2 || !int.TryParse(parts[0], out int pollId) || !int.TryParse(parts[1], out int optNum) || optNum < 1)
+            case "/vote":
             {
-                AppendErrorMessage("Usage: /vote <pollId> <optionNumber (1-based)>");
-                return;
+                string[] parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 2 || !int.TryParse(parts[0], out int pollId) || !int.TryParse(parts[1], out int optNum) || optNum < 1)
+                {
+                    AppendErrorMessage("Usage: /vote <pollId> <optionNumber (1-based)>");
+                    return;
+                }
+                await _network.SendLineAsync(Protocol.Encode("POLL_VOTE", pollId.ToString(), (optNum - 1).ToString()));
+                break;
             }
-            await _network.SendLineAsync(Protocol.Encode("POLL_VOTE", pollId.ToString(), (optNum - 1).ToString()));
-            return;
+            case "/join":
+            {
+                if (string.IsNullOrEmpty(args))
+                {
+                    AppendErrorMessage("Usage: /join <room>");
+                    return;
+                }
+                await _network.SendLineAsync(Protocol.Encode("JOIN_ROOM", args));
+                break;
+            }
+            case "/create":
+            {
+                if (string.IsNullOrEmpty(args))
+                {
+                    AppendErrorMessage("Usage: /create <room>");
+                    return;
+                }
+                await _network.SendLineAsync(Protocol.Encode("CREATE_ROOM", args));
+                break;
+            }
+            case "/quit":
+                await DisconnectUserAsync();
+                break;
+            default:
+                AppendErrorMessage($"Unknown command '{cmd}'. Type /help to see available commands.");
+                break;
         }
-
-        if (text.StartsWith("/join ", StringComparison.OrdinalIgnoreCase))
-        {
-            string room = text[6..].Trim();
-            if (!string.IsNullOrEmpty(room))
-                await _network.SendLineAsync(Protocol.Encode("JOIN_ROOM", room));
-            return;
-        }
-
-        if (text.StartsWith("/create ", StringComparison.OrdinalIgnoreCase))
-        {
-            string room = text[8..].Trim();
-            if (!string.IsNullOrEmpty(room))
-                await _network.SendLineAsync(Protocol.Encode("CREATE_ROOM", room));
-            return;
-        }
-
-        if (text.Equals("/quit", StringComparison.OrdinalIgnoreCase))
-        {
-            await DisconnectUserAsync();
-            return;
-        }
-
-        await _network.SendLineAsync(Protocol.Encode("MSG", text));
     }
 
     private void SetConnectionUiState(bool connecting, bool connected)
@@ -596,6 +850,28 @@ public partial class MainWindow : Window
             CurrentRoomTitle.Text = "# not connected";
             CurrentRoomSubtitle.Text = "Connect to start chatting";
         }
+    }
+
+    private void SetReconnectingUiState(int attempt, int maxAttempts)
+    {
+        HostTextBox.IsEnabled = false;
+        PortTextBox.IsEnabled = false;
+        UsernameTextBox.IsEnabled = false;
+
+        MessageInputBox.IsEnabled = false;
+        SendButton.IsEnabled = false;
+        NewRoomButton.IsEnabled = false;
+        NewPollButton.IsEnabled = false;
+        HeaderCreatePollButton.IsEnabled = false;
+
+        StatusDot.Fill = (Brush)FindResource("AccentAmber");
+        StatusText.Text = $"Reconnecting ({attempt}/{maxAttempts})...";
+        ConnectButton.Content = "Cancel";
+        ConnectButton.Style = (Style)FindResource("SecondaryButton");
+        CurrentRoomTitle.Text = string.IsNullOrWhiteSpace(_lastRoom)
+            ? "# reconnecting..."
+            : $"# {_lastRoom} (reconnecting)";
+        CurrentRoomSubtitle.Text = $"Attempt {attempt} of {maxAttempts} · {_lastHost}:{_lastPort}";
     }
 
     private void UpdateRoomHeader()

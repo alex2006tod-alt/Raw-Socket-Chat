@@ -1,6 +1,7 @@
 package com.retele.chat;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -34,14 +35,7 @@ public final class Protocol {
     }
 
     public static String encode(String... fields) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < fields.length; i++) {
-            if (i > 0) {
-                sb.append('|');
-            }
-            sb.append(escape(fields[i]));
-        }
-        return sb.toString();
+        return encode(Arrays.asList(fields));
     }
 
     public static String encode(List<String> fields) {

@@ -28,16 +28,7 @@ public static class Protocol
         return sb.ToString();
     }
 
-    public static string Encode(params string[] fields)
-    {
-        var sb = new StringBuilder();
-        for (int i = 0; i < fields.Length; i++)
-        {
-            if (i > 0) sb.Append('|');
-            sb.Append(Escape(fields[i]));
-        }
-        return sb.ToString();
-    }
+    public static string Encode(params string[] fields) => Encode((IEnumerable<string>)fields);
 
     public static string Encode(IEnumerable<string> fields)
     {

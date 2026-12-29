@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,9 +26,7 @@ static void handle_signal(int sig) {
 static void format_timestamp(char *out, size_t size, const char *fmt) {
     time_t now = time(NULL);
     struct tm tm_buf;
-    if (localtime_r(&now, &tm_buf) != NULL) {
-        strftime(out, size, fmt, &tm_buf);
-    } else {
+    if (localtime_r(&now, &tm_buf) == NULL || strftime(out, size, fmt, &tm_buf) == 0) {
         snprintf(out, size, "00:00:00");
     }
 }
@@ -39,20 +38,28 @@ static void trim_trailing_newlines(char *str) {
     }
 }
 
-static int starts_with_ci(const char *str, const char *prefix) {
-    while (*prefix != '\0') {
-        if (*str == '\0' || tolower((unsigned char)*str) != tolower((unsigned char)*prefix)) {
+static int match_command(const char *request, const char *cmd, const char **arg_out) {
+    while (*cmd != '\0') {
+        if (*request == '\0' || tolower((unsigned char)*request) != tolower((unsigned char)*cmd)) {
             return 0;
         }
-        str++;
-        prefix++;
+        request++;
+        cmd++;
+    }
+    if (*request != '\0' && !isspace((unsigned char)*request)) {
+        return 0;
+    }
+    if (arg_out != NULL) {
+        while (isspace((unsigned char)*request)) {
+            request++;
+        }
+        *arg_out = request;
     }
     return 1;
 }
 
 static void build_response(const char *request, char *response, size_t response_size) {
-    /* Skip leading spaces */
-    while (*request == ' ' || *request == '\t') {
+    while (isspace((unsigned char)*request)) {
         request++;
     }
 
@@ -61,23 +68,20 @@ static void build_response(const char *request, char *response, size_t response_
         return;
     }
 
-    if (starts_with_ci(request, "PING") && (request[4] == '\0' || request[4] == ' ')) {
+    if (match_command(request, "PING", NULL)) {
         snprintf(response, response_size, "PONG");
         return;
     }
 
-    if (starts_with_ci(request, "TIME") && (request[4] == '\0' || request[4] == ' ')) {
+    if (match_command(request, "TIME", NULL)) {
         char ts[64];
         format_timestamp(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S");
         snprintf(response, response_size, "TIME %s", ts);
         return;
     }
 
-    if (starts_with_ci(request, "UPPER") && (request[5] == '\0' || request[5] == ' ')) {
-        const char *arg = request + 5;
-        while (*arg == ' ') {
-            arg++;
-        }
+    const char *arg = NULL;
+    if (match_command(request, "UPPER", &arg)) {
         if (*arg == '\0') {
             snprintf(response, response_size, "ERR Usage: UPPER <text>");
             return;
@@ -91,11 +95,7 @@ static void build_response(const char *request, char *response, size_t response_
         return;
     }
 
-    if (starts_with_ci(request, "REVERSE") && (request[7] == '\0' || request[7] == ' ')) {
-        const char *arg = request + 7;
-        while (*arg == ' ') {
-            arg++;
-        }
+    if (match_command(request, "REVERSE", &arg)) {
         if (*arg == '\0') {
             snprintf(response, response_size, "ERR Usage: REVERSE <text>");
             return;
@@ -111,35 +111,57 @@ static void build_response(const char *request, char *response, size_t response_
         return;
     }
 
-    if (starts_with_ci(request, "HELP") && (request[4] == '\0' || request[4] == ' ')) {
+    if (match_command(request, "HELP", NULL)) {
         snprintf(response, response_size, "Commands: PING | TIME | UPPER <text> | REVERSE <text>");
         return;
     }
 
     snprintf(response, response_size,
-             "ERR Unknown command '%s'. Supported: PING, TIME, UPPER <text>, REVERSE <text>",
+             "ERR Unknown command '%.64s'. Supported: PING, TIME, UPPER <text>, REVERSE <text>",
              request);
+}
+
+static int parse_port(const char *raw, int *port_out) {
+    char *endptr = NULL;
+    errno = 0;
+    long parsed = strtol(raw, &endptr, 10);
+    if (errno != 0 || endptr == raw || *endptr != '\0' || parsed < 1 || parsed > 65535) {
+        return 0;
+    }
+    *port_out = (int)parsed;
+    return 1;
+}
+
+static int install_signal_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_signal;
+    if (sigemptyset(&sa.sa_mask) != 0) {
+        perror("sigemptyset");
+        return -1;
+    }
+    sa.sa_flags = 0; /* Do not set SA_RESTART so recvfrom unblocks on SIGINT/SIGTERM */
+    if (sigaction(SIGINT, &sa, NULL) != 0) {
+        perror("sigaction(SIGINT)");
+        return -1;
+    }
+    if (sigaction(SIGTERM, &sa, NULL) != 0) {
+        perror("sigaction(SIGTERM)");
+        return -1;
+    }
+    return 0;
 }
 
 int main(int argc, char *argv[]) {
     int port = DEFAULT_PORT;
-    if (argc >= 2) {
-        char *endptr = NULL;
-        long parsed = strtol(argv[1], &endptr, 10);
-        if (endptr == argv[1] || *endptr != '\0' || parsed < 1 || parsed > 65535) {
-            fprintf(stderr, "Usage: %s [port]\n", argv[0]);
-            return EXIT_FAILURE;
-        }
-        port = (int)parsed;
+    if (argc > 2 || (argc == 2 && !parse_port(argv[1], &port))) {
+        fprintf(stderr, "Usage: %s [port]\n", argv[0]);
+        return EXIT_FAILURE;
     }
 
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = handle_signal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0; /* Do not set SA_RESTART so recvfrom unblocks on Ctrl+C */
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
+    if (install_signal_handlers() != 0) {
+        return EXIT_FAILURE;
+    }
 
     int sockfd = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd < 0) {
@@ -148,7 +170,9 @@ int main(int argc, char *argv[]) {
     }
 
     int opt = 1;
-    setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    if (setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+        perror("setsockopt");
+    }
 
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
@@ -176,18 +200,18 @@ int main(int argc, char *argv[]) {
         struct sockaddr_in client_addr;
         socklen_t client_len = sizeof(client_addr);
 
-        ssize_t n = recvfrom(sockfd, recv_buf, sizeof(recv_buf) - 1, 0,
+        ssize_t n = recvfrom(sockfd, recv_buf, sizeof(recv_buf) - 1, MSG_TRUNC,
                              (struct sockaddr *)&client_addr, &client_len);
         if (n < 0) {
-            if (errno == EINTR && !g_running) {
-                break;
+            if (errno == EINTR) {
+                if (!g_running) {
+                    break;
+                }
+                continue;
             }
             perror("recvfrom");
             continue;
         }
-
-        recv_buf[n] = '\0';
-        trim_trailing_newlines(recv_buf);
 
         if (inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip)) == NULL) {
             snprintf(client_ip, sizeof(client_ip), "unknown");
@@ -195,10 +219,32 @@ int main(int argc, char *argv[]) {
         uint16_t client_port = ntohs(client_addr.sin_port);
         format_timestamp(log_time, sizeof(log_time), "%H:%M:%S");
 
-        printf("[%s] RECV %zd bytes from %s:%u -> \"%s\"\n",
-               log_time, n, client_ip, client_port, recv_buf);
+        if (n == 0) {
+            printf("[%s] RECV 0 bytes (empty datagram) from %s:%u\n",
+                   log_time, client_ip, client_port);
+            snprintf(send_buf, sizeof(send_buf),
+                     "ERR Empty command. Try: PING, TIME, UPPER <text>, REVERSE <text>");
+        } else if ((size_t)n >= sizeof(recv_buf)) {
+            fprintf(stderr, "[%s] WARN oversized datagram (%zd bytes, max %zu) from %s:%u\n",
+                    log_time, n, sizeof(recv_buf) - 1, client_ip, client_port);
+            fflush(stderr);
+            snprintf(send_buf, sizeof(send_buf),
+                     "ERR Datagram too large (max %zu bytes).", sizeof(recv_buf) - 1);
+        } else if (memchr(recv_buf, '\0', (size_t)n) != NULL) {
+            fprintf(stderr, "[%s] WARN datagram with embedded NUL byte (%zd bytes) from %s:%u\n",
+                    log_time, n, client_ip, client_port);
+            fflush(stderr);
+            snprintf(send_buf, sizeof(send_buf),
+                     "ERR Invalid datagram (embedded NUL byte not allowed).");
+        } else {
+            recv_buf[n] = '\0';
+            trim_trailing_newlines(recv_buf);
 
-        build_response(recv_buf, send_buf, sizeof(send_buf));
+            printf("[%s] RECV %zd bytes from %s:%u -> \"%s\"\n",
+                   log_time, n, client_ip, client_port, recv_buf);
+
+            build_response(recv_buf, send_buf, sizeof(send_buf));
+        }
 
         ssize_t sent = sendto(sockfd, send_buf, strlen(send_buf), 0,
                               (struct sockaddr *)&client_addr, client_len);
@@ -212,6 +258,7 @@ int main(int argc, char *argv[]) {
     }
 
     printf("\nShutting down UDP server.\n");
+    fflush(stdout);
     close(sockfd);
     return EXIT_SUCCESS;
 }

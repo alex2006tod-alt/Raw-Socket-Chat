@@ -24,15 +24,13 @@
                    Text="Use 1-24 letters, digits, '_' or '-' (e.g. study-group)."
                    FontSize="12" Foreground="{StaticResource TextSecondary}"/>
 
-        <TextBox x:Name="RoomNameTextBox" Grid.Row="2"
-                 Height="34"
-                 KeyDown="RoomNameTextBox_KeyDown"/>
+        <TextBox x:Name="RoomNameTextBox" Grid.Row="2" Height="34"/>
 
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="Cancel" Style="{StaticResource SecondaryButton}"
-                    Width="85" Margin="0,0,8,0" Click="Cancel_Click"/>
+                    IsCancel="True" Width="85" Margin="0,0,8,0" Click="Cancel_Click"/>
             <Button Content="Create" Style="{StaticResource PrimaryButton}"
-                    Width="95" Click="Create_Click"/>
+                    IsDefault="True" Width="95" Click="Create_Click"/>
         </StackPanel>
     </Grid>
 </Window>

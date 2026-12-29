@@ -23,7 +23,12 @@ public sealed class PollOptionViewModel : INotifyPropertyChanged
     public string Text
     {
         get => _text;
-        set { _text = value; OnPropertyChanged(); }
+        set
+        {
+            if (_text == value) return;
+            _text = value;
+            OnPropertyChanged();
+        }
     }
 
     public int Votes
@@ -31,6 +36,7 @@ public sealed class PollOptionViewModel : INotifyPropertyChanged
         get => _votes;
         set
         {
+            if (_votes == value) return;
             _votes = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(StatsText));
@@ -42,6 +48,7 @@ public sealed class PollOptionViewModel : INotifyPropertyChanged
         get => _percentage;
         set
         {
+            if (Math.Abs(_percentage - value) < 0.0001) return;
             _percentage = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(StatsText));
@@ -53,6 +60,7 @@ public sealed class PollOptionViewModel : INotifyPropertyChanged
         get => _isSelected;
         set
         {
+            if (_isSelected == value) return;
             _isSelected = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(BorderBrush));
@@ -118,12 +126,15 @@ public sealed class PollViewModel : INotifyPropertyChanged
     {
         TotalVotes = totalVotes;
 
-        if (Options.Count != optionData.Count)
-        {
+        bool rebuild = Options.Count != optionData.Count;
+        if (rebuild)
             Options.Clear();
-            for (int i = 0; i < optionData.Count; i++)
+
+        for (int i = 0; i < optionData.Count; i++)
+        {
+            double pct = totalVotes > 0 ? optionData[i].Votes * 100.0 / totalVotes : 0.0;
+            if (rebuild)
             {
-                double pct = totalVotes > 0 ? optionData[i].Votes * 100.0 / totalVotes : 0.0;
                 Options.Add(new PollOptionViewModel
                 {
                     PollId = PollId,
@@ -134,16 +145,13 @@ public sealed class PollViewModel : INotifyPropertyChanged
                     IsSelected = i == _selectedOptionIndex
                 });
             }
-        }
-        else
-        {
-            for (int i = 0; i < optionData.Count; i++)
+            else
             {
-                double pct = totalVotes > 0 ? optionData[i].Votes * 100.0 / totalVotes : 0.0;
-                Options[i].Text = optionData[i].Text;
-                Options[i].Votes = optionData[i].Votes;
-                Options[i].Percentage = pct;
-                Options[i].IsSelected = i == _selectedOptionIndex;
+                var option = Options[i];
+                option.Text = optionData[i].Text;
+                option.Votes = optionData[i].Votes;
+                option.Percentage = pct;
+                option.IsSelected = i == _selectedOptionIndex;
             }
         }
     }
