@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -Wpedantic -std=c11 -O2
+CFLAGS = -Wall -Wextra -Wpedantic -Werror -std=c11 -O2
 TARGET = udp_server
 SRC = udp_server.c
 

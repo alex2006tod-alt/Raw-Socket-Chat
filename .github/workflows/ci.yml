@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+jobs:
+  ubuntu-build-and-test:
+    name: Ubuntu — Java TCP Server, Java UDP Client & C UDP Server
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Compile Java TCP server and tests
+        run: |
+          mkdir -p tcp-chat-app/server/out
+          javac -Xlint:all -Werror -d tcp-chat-app/server/out \
+            tcp-chat-app/server/src/com/retele/chat/*.java \
+            tcp-chat-app/server/test/com/retele/chat/*.java
+
+      - name: Run Java TCP server unit and integration tests
+        run: |
+          java -ea -cp tcp-chat-app/server/out com.retele.chat.ProtocolTest
+          java -ea -cp tcp-chat-app/server/out com.retele.chat.PollTest
+          java -ea -cp tcp-chat-app/server/out com.retele.chat.IntegrationTest
+
+      - name: Compile Java UDP client
+        run: |
+          mkdir -p udp-minimal/client/out
+          javac -Xlint:all -Werror -d udp-minimal/client/out \
+            udp-minimal/client/src/com/retele/udp/UdpClient.java
+
+      - name: Build C UDP server
+        run: make -C udp-minimal/server
+
+      - name: Run UDP server smoke tests
+        run: bash scripts/test-udp-server.sh
+
+  windows-wpf-client:
+    name: Windows — C# .NET 8 WPF Client & Tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build WPF solution (Release)
+        run: dotnet build tcp-chat-app/client/TcpChatClient.sln --configuration Release
+
+      - name: Run C# protocol unit tests (Release)
+        run: dotnet test tcp-chat-app/client/TcpChatClient.sln --configuration Release --no-build

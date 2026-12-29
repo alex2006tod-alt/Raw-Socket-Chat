@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
@@ -22,46 +23,72 @@ import java.util.regex.Pattern;
  */
 public class ChatServer {
     public static final int DEFAULT_PORT = 5000;
+    public static final int DEFAULT_HEARTBEAT_TIMEOUT_MS = 30_000;
     public static final String DEFAULT_ROOM = "general";
 
+    private static final List<String> DEFAULT_ROOMS = List.of(DEFAULT_ROOM, "tech", "random");
+    private static final int MIN_POLL_OPTIONS = 2;
+    private static final int MAX_POLL_OPTIONS = 6;
     private static final Pattern VALID_NAME = Pattern.compile("^[A-Za-z0-9_-]{1,24}$");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     private final int port;
+    private final int heartbeatTimeoutMs;
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, ClientHandler> clientsByKey = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ChatRoom> roomsByKey = new ConcurrentHashMap<>();
     private final AtomicInteger pollIdSequence = new AtomicInteger(1);
+    private final AtomicBoolean running = new AtomicBoolean(true);
 
     private volatile ServerSocket serverSocket;
-    private volatile boolean running = true;
 
     public ChatServer(int port) {
+        this(port, DEFAULT_HEARTBEAT_TIMEOUT_MS);
+    }
+
+    public ChatServer(int port, int heartbeatTimeoutMs) {
         this.port = port;
-        roomsByKey.put(DEFAULT_ROOM, new ChatRoom(DEFAULT_ROOM));
-        roomsByKey.put("tech", new ChatRoom("tech"));
-        roomsByKey.put("random", new ChatRoom("random"));
+        this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+        for (String room : DEFAULT_ROOMS) {
+            roomsByKey.put(room, new ChatRoom(room));
+        }
+    }
+
+    public int getHeartbeatTimeoutMs() {
+        return heartbeatTimeoutMs;
+    }
+
+    public int getLocalPort() {
+        ServerSocket ss = this.serverSocket;
+        return ss != null ? ss.getLocalPort() : port;
+    }
+
+    public synchronized void bind() throws IOException {
+        if (serverSocket == null) {
+            ServerSocket ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress("0.0.0.0", port));
+            serverSocket = ss;
+        }
     }
 
     public void start() throws IOException {
-        serverSocket = new ServerSocket();
-        serverSocket.setReuseAddress(true);
-        serverSocket.bind(new InetSocketAddress("0.0.0.0", port));
+        if (serverSocket == null) {
+            bind();
+        }
 
-        Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown, "server-shutdown"));
-
-        log("START", "TCP Chat & Poll Server listening on 0.0.0.0:" + port);
-        log("INFO", "Default rooms ready: general, tech, random");
+        log("START", "TCP Chat & Poll Server listening on 0.0.0.0:" + getLocalPort());
+        log("INFO", "Default rooms ready: " + String.join(", ", DEFAULT_ROOMS));
         log("INFO", "Waiting for client connections...");
 
-        while (running) {
+        while (running.get()) {
             try {
                 Socket clientSocket = serverSocket.accept();
                 clientSocket.setTcpNoDelay(true);
                 ClientHandler handler = new ClientHandler(clientSocket, this);
                 executor.execute(handler);
             } catch (IOException e) {
-                if (running) {
+                if (running.get()) {
                     log("ERROR", "Accept failed: " + e.getMessage());
                 }
             }
@@ -69,10 +96,9 @@ public class ChatServer {
     }
 
     public void shutdown() {
-        if (!running) {
+        if (!running.compareAndSet(true, false)) {
             return;
         }
-        running = false;
         log("STOP", "Shutting down server...");
         for (ClientHandler client : clientsByKey.values()) {
             client.sendLine(Protocol.encode("SYS", now(), "", "Server is shutting down."));
@@ -88,32 +114,33 @@ public class ChatServer {
         executor.shutdownNow();
     }
 
-    public String attemptLogin(ClientHandler handler, String requestedUsername) {
+    public void handleLogin(ClientHandler handler, String requestedUsername) {
         if (!VALID_NAME.matcher(requestedUsername).matches()) {
-            return "Invalid username. Use 1-24 letters, digits, '_' or '-'.";
+            handler.sendError("Invalid username. Use 1-24 letters, digits, '_' or '-'.");
+            return;
         }
         String key = requestedUsername.toLowerCase(Locale.ROOT);
-        ClientHandler existing = clientsByKey.putIfAbsent(key, handler);
-        if (existing != null) {
+        handler.setUsername(requestedUsername);
+        if (clientsByKey.putIfAbsent(key, handler) != null) {
+            handler.setUsername(null);
             log("AUTH", "Rejected duplicate username '" + requestedUsername + "' from " + handler.getRemoteAddress());
-            return "Username '" + requestedUsername + "' is already taken.";
+            handler.sendError("Username '" + requestedUsername + "' is already taken.");
+            return;
         }
-        return null;
-    }
 
-    public void completeLogin(ClientHandler handler) {
         ChatRoom defaultRoom = roomsByKey.get(DEFAULT_ROOM);
         defaultRoom.addMember(handler);
         handler.setCurrentRoom(defaultRoom);
 
-        log("AUTH", "User '" + handler.getUsername() + "' logged in from " + handler.getRemoteAddress()
+        log("AUTH", "User '" + requestedUsername + "' logged in from " + handler.getRemoteAddress()
             + " -> #" + defaultRoom.getName());
 
-        handler.sendLine(Protocol.encode("LOGIN_OK", handler.getUsername(), defaultRoom.getName()));
+        handler.sendLine(Protocol.encode("LOGIN_OK", requestedUsername, defaultRoom.getName()));
+        sendRoomHistoryToClient(handler, defaultRoom);
         sendRoomPollsToClient(handler, defaultRoom);
         broadcastRoomAndUserLists();
         defaultRoom.broadcast(Protocol.encode("SYS", now(), defaultRoom.getName(),
-            handler.getUsername() + " joined #" + defaultRoom.getName() + "."));
+            requestedUsername + " joined #" + defaultRoom.getName() + "."));
     }
 
     public void handleDisconnect(ClientHandler handler) {
@@ -144,7 +171,9 @@ public class ChatServer {
             sender.sendError("You are not in a room.");
             return;
         }
-        String packet = Protocol.encode("MSG", now(), room.getName(), sender.getUsername(), text);
+        String timestamp = now();
+        room.recordMessage(timestamp, sender.getUsername(), text);
+        String packet = Protocol.encode("MSG", timestamp, room.getName(), sender.getUsername(), text);
         room.broadcast(packet);
         log("MSG", "[#" + room.getName() + "] " + sender.getUsername() + ": " + text);
     }
@@ -206,6 +235,7 @@ public class ChatServer {
         log("ROOM", "User '" + client.getUsername() + "' joined #" + targetRoom.getName());
 
         client.sendLine(Protocol.encode("JOIN_OK", targetRoom.getName()));
+        sendRoomHistoryToClient(client, targetRoom);
         sendRoomPollsToClient(client, targetRoom);
         broadcastRoomAndUserLists();
         targetRoom.broadcast(Protocol.encode("SYS", now(), targetRoom.getName(),
@@ -218,12 +248,12 @@ public class ChatServer {
             creator.sendError("Join a room before creating a poll.");
             return;
         }
-        if (question.isEmpty()) {
+        if (question == null || question.isBlank()) {
             creator.sendError("Poll question cannot be empty.");
             return;
         }
-        if (options.size() < 2 || options.size() > 6) {
-            creator.sendError("A poll must have between 2 and 6 options.");
+        if (options.size() < MIN_POLL_OPTIONS || options.size() > MAX_POLL_OPTIONS) {
+            creator.sendError("A poll must have between " + MIN_POLL_OPTIONS + " and " + MAX_POLL_OPTIONS + " options.");
             return;
         }
 
@@ -258,6 +288,13 @@ public class ChatServer {
         log("POLL", "User '" + voter.getUsername() + "' voted option " + optionIndex + " on Poll #" + pollId);
         voter.sendLine(Protocol.encode("POLL_VOTED", String.valueOf(pollId), String.valueOf(optionIndex)));
         room.broadcast(poll.toUpdatePacket());
+    }
+
+    private void sendRoomHistoryToClient(ClientHandler client, ChatRoom room) {
+        for (ChatRoom.HistoryEntry entry : room.getHistorySnapshot()) {
+            client.sendLine(Protocol.encode(
+                "HISTORY", entry.timestamp(), room.getName(), entry.sender(), entry.text()));
+        }
     }
 
     private void sendRoomPollsToClient(ClientHandler client, ChatRoom room) {
@@ -295,22 +332,22 @@ public class ChatServer {
     }
 
     public String buildUserListPacket() {
-        List<ClientHandler> sortedUsers = new ArrayList<>(clientsByKey.values());
-        sortedUsers.sort(Comparator.comparing(
-            c -> c.getUsername() == null ? "" : c.getUsername().toLowerCase(Locale.ROOT)));
+        List<ClientHandler> sortedUsers = new ArrayList<>();
+        for (ClientHandler user : clientsByKey.values()) {
+            if (user.getUsername() != null) {
+                sortedUsers.add(user);
+            }
+        }
+        sortedUsers.sort(Comparator.comparing(c -> c.getUsername().toLowerCase(Locale.ROOT)));
 
         List<String> fields = new ArrayList<>(2 + sortedUsers.size() * 2);
         fields.add("USER_LIST");
         fields.add(String.valueOf(sortedUsers.size()));
         for (ClientHandler user : sortedUsers) {
-            if (user.getUsername() != null) {
-                ChatRoom room = user.getCurrentRoom();
-                fields.add(user.getUsername());
-                fields.add(room != null ? room.getName() : "");
-            }
+            ChatRoom room = user.getCurrentRoom();
+            fields.add(user.getUsername());
+            fields.add(room != null ? room.getName() : "");
         }
-        // Recalculate exact user count in case a handler hadn't finished setting username
-        fields.set(1, String.valueOf((fields.size() - 2) / 2));
         return Protocol.encode(fields);
     }
 
@@ -322,20 +359,22 @@ public class ChatServer {
         System.out.printf("[%s] [%-5s] %s%n", now(), level, message);
     }
 
-    public static void main(String[] args) {
-        int port = DEFAULT_PORT;
-        if (args.length >= 1) {
-            try {
-                port = Integer.parseInt(args[0]);
-                if (port < 1 || port > 65535) {
-                    throw new NumberFormatException("Out of range");
-                }
-            } catch (NumberFormatException e) {
-                System.err.println("Invalid port: " + args[0] + ". Using default " + DEFAULT_PORT);
-                port = DEFAULT_PORT;
+    private static int parsePort(String raw) {
+        try {
+            int parsed = Integer.parseInt(raw.trim());
+            if (parsed >= 1 && parsed <= 65535) {
+                return parsed;
             }
+        } catch (NumberFormatException ignored) {
         }
+        System.err.println("Invalid port: " + raw + ". Using default " + DEFAULT_PORT);
+        return DEFAULT_PORT;
+    }
+
+    public static void main(String[] args) {
+        int port = args.length >= 1 ? parsePort(args[0]) : DEFAULT_PORT;
         ChatServer server = new ChatServer(port);
+        Runtime.getRuntime().addShutdownHook(new Thread(server::shutdown, "server-shutdown"));
         try {
             server.start();
         } catch (IOException e) {

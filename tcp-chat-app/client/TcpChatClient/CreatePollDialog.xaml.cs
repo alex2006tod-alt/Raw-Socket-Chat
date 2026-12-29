@@ -1,10 +1,15 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 
 namespace TcpChatClient;
 
 public partial class CreatePollDialog : Window
 {
+    private const int MinOptions = 2;
+    private const int MaxOptions = 6;
+    private const int InitialOptions = 3;
+
     private readonly List<TextBox> _optionBoxes = new();
 
     public string PollQuestion { get; private set; } = string.Empty;
@@ -13,15 +18,15 @@ public partial class CreatePollDialog : Window
     public CreatePollDialog()
     {
         InitializeComponent();
-        AddOptionRow();
-        AddOptionRow();
-        AddOptionRow();
+        for (int i = 0; i < InitialOptions; i++)
+            AddOptionRow();
+
         Loaded += (_, _) => QuestionTextBox.Focus();
     }
 
     private void AddOptionRow()
     {
-        if (_optionBoxes.Count >= 6)
+        if (_optionBoxes.Count >= MaxOptions)
             return;
 
         int index = _optionBoxes.Count + 1;
@@ -34,7 +39,7 @@ public partial class CreatePollDialog : Window
             Text = $"Option {index}",
             VerticalAlignment = VerticalAlignment.Center,
             FontSize = 12,
-            Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary")
+            Foreground = (Brush)FindResource("TextSecondary")
         };
 
         var box = new TextBox { Height = 32 };
@@ -45,18 +50,10 @@ public partial class CreatePollDialog : Window
 
         _optionBoxes.Add(box);
         OptionsPanel.Children.Add(row);
+        AddOptionButton.IsEnabled = _optionBoxes.Count < MaxOptions;
     }
 
-    private void AddOption_Click(object sender, RoutedEventArgs e)
-    {
-        if (_optionBoxes.Count >= 6)
-        {
-            MessageBox.Show(this, "A poll can have at most 6 options.", "Limit Reached",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        AddOptionRow();
-    }
+    private void AddOption_Click(object sender, RoutedEventArgs e) => AddOptionRow();
 
     private void Create_Click(object sender, RoutedEventArgs e)
     {
@@ -73,9 +70,9 @@ public partial class CreatePollDialog : Window
             return;
         }
 
-        if (options.Count < 2)
+        if (options.Count < MinOptions)
         {
-            MessageBox.Show(this, "Please fill in at least 2 options.", "Validation",
+            MessageBox.Show(this, $"Please fill in at least {MinOptions} options.", "Validation",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

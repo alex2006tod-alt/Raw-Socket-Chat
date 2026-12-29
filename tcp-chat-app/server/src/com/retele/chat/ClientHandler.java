@@ -6,9 +6,11 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Handles a single client TCP connection on its own worker thread.
@@ -33,6 +35,10 @@ public class ClientHandler implements Runnable {
 
     public String getUsername() {
         return username;
+    }
+
+    void setUsername(String username) {
+        this.username = username;
     }
 
     public String getRemoteAddress() {
@@ -87,8 +93,29 @@ public class ClientHandler implements Runnable {
                 this.out = writer;
             }
 
-            String rawLine;
-            while (!closed && (rawLine = in.readLine()) != null) {
+            int heartbeatTimeoutMs = server.getHeartbeatTimeoutMs();
+            if (heartbeatTimeoutMs > 0) {
+                socket.setSoTimeout(heartbeatTimeoutMs);
+            }
+
+            boolean awaitingPong = false;
+            while (!closed) {
+                String rawLine;
+                try {
+                    rawLine = in.readLine();
+                } catch (SocketTimeoutException e) {
+                    if (!awaitingPong) {
+                        awaitingPong = true;
+                        sendLine("PING");
+                        continue;
+                    }
+                    server.log("WARN", "Heartbeat timeout for " + describeClient() + "; closing connection.");
+                    break;
+                }
+                if (rawLine == null) {
+                    break;
+                }
+                awaitingPong = false;
                 if (rawLine.isEmpty()) {
                     continue;
                 }
@@ -110,10 +137,13 @@ public class ClientHandler implements Runnable {
         if (fields.isEmpty()) {
             return;
         }
-        String command = fields.get(0).trim().toUpperCase();
+        String command = fields.get(0).trim().toUpperCase(Locale.ROOT);
 
         if ("PING".equals(command)) {
             sendLine("PONG");
+            return;
+        }
+        if ("PONG".equals(command)) {
             return;
         }
         if ("QUIT".equals(command)) {
@@ -122,31 +152,15 @@ public class ClientHandler implements Runnable {
         }
 
         if (username == null) {
-            if (!"LOGIN".equals(command)) {
-                sendError("Please log in first using LOGIN|<username>.");
-                return;
-            }
-            if (fields.size() < 2) {
-                sendError("Username is required.");
-                return;
-            }
-            String requested = fields.get(1).trim();
-            String error = server.attemptLogin(this, requested);
-            if (error != null) {
-                sendError(error);
-            } else {
-                this.username = requested;
-                server.completeLogin(this);
-            }
+            handleUnauthenticatedCommand(command, fields);
             return;
         }
 
         switch (command) {
             case "MSG" -> {
-                if (fields.size() < 2 || fields.get(1).trim().isEmpty()) {
-                    return;
+                if (fields.size() >= 2 && !fields.get(1).trim().isEmpty()) {
+                    server.handleRoomMessage(this, fields.get(1));
                 }
-                server.handleRoomMessage(this, fields.get(1));
             }
             case "DM" -> {
                 if (fields.size() < 3 || fields.get(1).trim().isEmpty() || fields.get(2).trim().isEmpty()) {
@@ -156,56 +170,82 @@ public class ClientHandler implements Runnable {
                 server.handleDirectMessage(this, fields.get(1).trim(), fields.get(2));
             }
             case "CREATE_ROOM" -> {
-                if (fields.size() < 2 || fields.get(1).trim().isEmpty()) {
+                String roomName = trimmedArg(fields, 1);
+                if (roomName.isEmpty()) {
                     sendError("Room name is required.");
                     return;
                 }
-                server.handleCreateRoom(this, fields.get(1).trim());
+                server.handleCreateRoom(this, roomName);
             }
             case "JOIN_ROOM" -> {
-                if (fields.size() < 2 || fields.get(1).trim().isEmpty()) {
+                String roomName = trimmedArg(fields, 1);
+                if (roomName.isEmpty()) {
                     sendError("Room name is required.");
                     return;
                 }
-                server.handleJoinRoom(this, fields.get(1).trim());
+                server.handleJoinRoom(this, roomName);
             }
             case "LIST_ROOMS" -> sendLine(server.buildRoomListPacket());
             case "LIST_USERS" -> sendLine(server.buildUserListPacket());
-            case "POLL_CREATE" -> {
-                if (fields.size() < 4) {
-                    sendError("A poll needs a question and at least 2 options.");
-                    return;
-                }
-                String question = fields.get(1).trim();
-                List<String> options = new ArrayList<>();
-                for (int i = 2; i < fields.size(); i++) {
-                    String opt = fields.get(i).trim();
-                    if (!opt.isEmpty()) {
-                        options.add(opt);
-                    }
-                }
-                server.handleCreatePoll(this, question, options);
-            }
-            case "POLL_VOTE" -> {
-                if (fields.size() < 3) {
-                    sendError("Usage: POLL_VOTE|<pollId>|<optionIndex>");
-                    return;
-                }
-                try {
-                    int pollId = Integer.parseInt(fields.get(1).trim());
-                    int optionIndex = Integer.parseInt(fields.get(2).trim());
-                    server.handleVotePoll(this, pollId, optionIndex);
-                } catch (NumberFormatException e) {
-                    sendError("Poll ID and option index must be integers.");
-                }
-            }
+            case "POLL_CREATE" -> handlePollCreate(fields);
+            case "POLL_VOTE" -> handlePollVote(fields);
             case "LOGIN" -> sendError("Already logged in as " + username + ".");
             default -> sendError("Unknown command: " + command);
         }
     }
 
+    private void handleUnauthenticatedCommand(String command, List<String> fields) {
+        if (!"LOGIN".equals(command)) {
+            sendError("Please log in first using LOGIN|<username>.");
+            return;
+        }
+        String requested = trimmedArg(fields, 1);
+        if (requested.isEmpty()) {
+            sendError("Username is required.");
+            return;
+        }
+        server.handleLogin(this, requested);
+    }
+
+    private void handlePollCreate(List<String> fields) {
+        if (fields.size() < 4) {
+            sendError("A poll needs a question and at least 2 options.");
+            return;
+        }
+        String question = fields.get(1).trim();
+        List<String> options = new ArrayList<>();
+        for (int i = 2; i < fields.size(); i++) {
+            String opt = fields.get(i).trim();
+            if (!opt.isEmpty()) {
+                options.add(opt);
+            }
+        }
+        server.handleCreatePoll(this, question, options);
+    }
+
+    private void handlePollVote(List<String> fields) {
+        if (fields.size() < 3) {
+            sendError("Usage: POLL_VOTE|<pollId>|<optionIndex>");
+            return;
+        }
+        try {
+            int pollId = Integer.parseInt(fields.get(1).trim());
+            int optionIndex = Integer.parseInt(fields.get(2).trim());
+            server.handleVotePoll(this, pollId, optionIndex);
+        } catch (NumberFormatException e) {
+            sendError("Poll ID and option index must be integers.");
+        }
+    }
+
+    private static String trimmedArg(List<String> fields, int index) {
+        return index < fields.size() ? fields.get(index).trim() : "";
+    }
+
     public void closeQuietly() {
         closed = true;
+        synchronized (writeLock) {
+            this.out = null;
+        }
         try {
             if (!socket.isClosed()) {
                 socket.close();
