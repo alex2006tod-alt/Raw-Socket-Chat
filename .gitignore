@@ -1,0 +1,26 @@
+# Java build outputs
+out/
+*.class
+
+# C build outputs
+udp-minimal/server/udp_server
+*.o
+
+# .NET / Rider / Visual Studio
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+
+# Additional IDE, binary, and OS ignores
+*.iml
+*.exe
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local planning roadmap
+ROADMAP.md

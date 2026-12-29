@@ -1,0 +1,358 @@
+<Window x:Class="TcpChatClient.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TCP Multi-Room Chat &amp; Live Polls"
+        Width="1180" Height="740"
+        MinWidth="920" MinHeight="580"
+        Background="{StaticResource BgPrimary}"
+        Foreground="{StaticResource TextPrimary}"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Top Connection Bar -->
+        <Border Grid.Row="0" Background="{StaticResource BgSecondary}"
+                BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1"
+                Padding="14,10">
+            <DockPanel LastChildFill="True">
+                <!-- Brand + Status -->
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,18,0">
+                    <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="{StaticResource AccentRed}" Margin="0,0,8,0"/>
+                    <TextBlock Text="NetChat TCP" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <Border Background="{StaticResource BgSurface}" CornerRadius="4" Padding="7,2" Margin="10,0,0,0">
+                        <TextBlock x:Name="StatusText" Text="Disconnected" FontSize="11"
+                                   Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                    </Border>
+                </StackPanel>
+
+                <!-- Connect Controls -->
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock Text="WSL IP" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="HostTextBox" Width="135" Height="32" Text="127.0.0.1"
+                             ToolTip="Enter Ubuntu WSL IP from 'hostname -I' (or 127.0.0.1 if mirrored)"/>
+
+                    <TextBlock Text="Port" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                               VerticalAlignment="Center" Margin="12,0,6,0"/>
+                    <TextBox x:Name="PortTextBox" Width="68" Height="32" Text="5000"/>
+
+                    <TextBlock Text="Username" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                               VerticalAlignment="Center" Margin="12,0,6,0"/>
+                    <TextBox x:Name="UsernameTextBox" Width="125" Height="32" Text="student1"
+                             KeyDown="ConnectFields_KeyDown"/>
+
+                    <Button x:Name="ConnectButton" Content="Connect"
+                            Style="{StaticResource PrimaryButton}"
+                            Height="32" MinWidth="102" Margin="12,0,0,0"
+                            Click="ConnectButton_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Main Three-Column Workspace -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="235"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="310"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Sidebar: Rooms + Online Users -->
+            <Border Grid.Column="0" Background="{StaticResource BgSecondary}"
+                    BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,1,0">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Rooms Header -->
+                    <DockPanel Grid.Row="0" Margin="2,2,2,8">
+                        <TextBlock Text="ROOMS" FontSize="11" FontWeight="Bold"
+                                   Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                        <Button x:Name="NewRoomButton" Content="+ New"
+                                Style="{StaticResource SecondaryButton}"
+                                DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                Padding="8,3" FontSize="11" IsEnabled="False"
+                                Click="NewRoomButton_Click"/>
+                    </DockPanel>
+
+                    <!-- Rooms List -->
+                    <ListBox x:Name="RoomsListBox" Grid.Row="1"
+                             Background="Transparent" BorderThickness="0"
+                             ItemContainerStyle="{StaticResource SidebarListItem}"
+                             SelectionChanged="RoomsListBox_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <Border DockPanel.Dock="Right" Background="{StaticResource BgInput}"
+                                            CornerRadius="10" Padding="7,1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding CountBadge}" FontSize="11"
+                                                   Foreground="{StaticResource TextSecondary}"/>
+                                    </Border>
+                                    <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <!-- Online Users Header -->
+                    <Border Grid.Row="2" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0"
+                            Margin="0,10,0,8" Padding="2,10,2,0">
+                        <DockPanel>
+                            <TextBlock x:Name="OnlineUsersHeader" Text="ONLINE USERS (0)"
+                                       FontSize="11" FontWeight="Bold"
+                                       Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock Text="click to DM" FontSize="10"
+                                       Foreground="#64748B" HorizontalAlignment="Right"
+                                       DockPanel.Dock="Right"/>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Online Users List -->
+                    <ListBox x:Name="UsersListBox" Grid.Row="3"
+                             Background="Transparent" BorderThickness="0"
+                             ItemContainerStyle="{StaticResource SidebarListItem}"
+                             MouseLeftButtonUp="UsersListBox_MouseLeftButtonUp">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding RoomLabel}"
+                                               FontSize="11" Foreground="#64748B" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Fill="{StaticResource AccentGreen}" Margin="0,0,8,0"/>
+                                        <TextBlock Text="{Binding DisplayName}" FontSize="13"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+
+            <!-- Center Panel: Chat Room Feed + Input -->
+            <Grid Grid.Column="1" Background="{StaticResource BgPrimary}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Room Header -->
+                <Border Grid.Row="0" Background="#131C2E"
+                        BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,0,0,1"
+                        Padding="16,10">
+                    <DockPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="CurrentRoomTitle" Text="# not connected"
+                                       FontSize="16" FontWeight="Bold"/>
+                            <TextBlock x:Name="CurrentRoomSubtitle"
+                                       Text="Connect to start chatting"
+                                       FontSize="12" Foreground="{StaticResource TextSecondary}"
+                                       VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button x:Name="HeaderCreatePollButton" Content="+ Live Poll"
+                                    Style="{StaticResource SecondaryButton}"
+                                    Margin="0,0,8,0" IsEnabled="False"
+                                    Click="CreatePollButton_Click"/>
+                            <Button Content="/help" Style="{StaticResource SecondaryButton}"
+                                    Click="HelpButton_Click"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- Chat Messages Feed -->
+                <ScrollViewer x:Name="ChatScrollViewer" Grid.Row="1"
+                              VerticalScrollBarVisibility="Auto"
+                              Padding="14,12">
+                    <ItemsControl x:Name="MessagesItemsControl">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{Binding BackgroundBrush}"
+                                        BorderBrush="{Binding AccentBrush}"
+                                        BorderThickness="3,0,0,0"
+                                        CornerRadius="6"
+                                        Padding="11,8"
+                                        Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,3">
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Timestamp}"
+                                                       FontSize="11" Foreground="#64748B" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Visibility="{Binding HasBadge, Converter={StaticResource BoolToVis}}"
+                                                        Background="{Binding AccentBrush}"
+                                                        CornerRadius="3" Padding="5,1" Margin="0,0,7,0">
+                                                    <TextBlock Text="{Binding Badge}" FontSize="10" FontWeight="Bold"
+                                                               Foreground="#0F172A"/>
+                                                </Border>
+                                                <TextBlock Text="{Binding Header}" FontSize="13" FontWeight="SemiBold"
+                                                           Foreground="{Binding AccentBrush}"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding Body}"
+                                                   Foreground="{Binding BodyBrush}"
+                                                   FontSize="13"
+                                                   TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <!-- Chat Input Bar -->
+                <Border Grid.Row="2" Background="{StaticResource BgSecondary}"
+                        BorderBrush="{StaticResource BorderSubtle}" BorderThickness="0,1,0,0"
+                        Padding="14,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <TextBox x:Name="MessageInputBox" Grid.Column="0" Height="38"
+                                 IsEnabled="False"
+                                 ToolTip="Type a message, /dm &lt;user&gt; &lt;msg&gt;, /poll question|opt1|opt2, or /help"
+                                 KeyDown="MessageInputBox_KeyDown"/>
+
+                        <Button x:Name="SendButton" Grid.Column="1" Content="Send"
+                                Style="{StaticResource PrimaryButton}"
+                                Height="38" Width="88" Margin="10,0,0,0"
+                                IsEnabled="False"
+                                Click="SendButton_Click"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Right Panel: Live Polls -->
+            <Border Grid.Column="2" Background="{StaticResource BgSecondary}"
+                    BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1,0,0,0">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Polls Header -->
+                    <DockPanel Grid.Row="0" Margin="2,2,2,10">
+                        <TextBlock x:Name="PollsHeaderText" Text="LIVE POLLS (0)"
+                                   FontSize="11" FontWeight="Bold"
+                                   Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                        <Button x:Name="NewPollButton" Content="+ Create Poll"
+                                Style="{StaticResource SecondaryButton}"
+                                DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                Padding="8,3" FontSize="11" IsEnabled="False"
+                                Click="CreatePollButton_Click"/>
+                    </DockPanel>
+
+                    <!-- Empty State Hint -->
+                    <Border x:Name="NoPollsHint" Grid.Row="1"
+                            Background="{StaticResource BgPrimary}"
+                            BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1"
+                            CornerRadius="8" Padding="16" VerticalAlignment="Top">
+                        <StackPanel>
+                            <TextBlock Text="No polls in this room yet"
+                                       FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimary}"/>
+                            <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" FontSize="12"
+                                       Foreground="{StaticResource TextSecondary}"
+                                       Text="Click '+ Create Poll' or type '/poll Question|Option A|Option B' in chat. Votes update live for everyone in the room."/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Active Polls List -->
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl x:Name="PollsItemsControl">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{StaticResource BgPrimary}"
+                                            BorderBrush="{StaticResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="12"
+                                            Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Question}"
+                                                       FontSize="14" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextPrimary}"
+                                                       TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding MetaText}"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource TextSecondary}"
+                                                       Margin="0,3,0,10"/>
+
+                                            <ItemsControl ItemsSource="{Binding Options}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Button Tag="{Binding}"
+                                                                Click="PollOptionButton_Click"
+                                                                Margin="0,0,0,7"
+                                                                Cursor="Hand"
+                                                                HorizontalContentAlignment="Stretch"
+                                                                Background="Transparent"
+                                                                BorderThickness="0">
+                                                            <Button.Template>
+                                                                <ControlTemplate TargetType="Button">
+                                                                    <Border x:Name="optBorder"
+                                                                            Background="{StaticResource BgSurface}"
+                                                                            BorderBrush="{Binding BorderBrush}"
+                                                                            BorderThickness="1"
+                                                                            CornerRadius="6"
+                                                                            Padding="9,7">
+                                                                        <StackPanel>
+                                                                            <DockPanel Margin="0,0,0,5">
+                                                                                <TextBlock DockPanel.Dock="Right"
+                                                                                           Text="{Binding StatsText}"
+                                                                                           FontSize="11"
+                                                                                           Foreground="{StaticResource TextSecondary}"
+                                                                                           Margin="8,0,0,0"/>
+                                                                                <TextBlock FontSize="12" FontWeight="Medium"
+                                                                                           Foreground="{StaticResource TextPrimary}"
+                                                                                           TextWrapping="Wrap">
+                                                                                    <Run Text="{Binding VotePrefix, Mode=OneWay}" Foreground="{StaticResource AccentBlueHover}" FontWeight="Bold"/>
+                                                                                    <Run Text="{Binding Text, Mode=OneWay}"/>
+                                                                                </TextBlock>
+                                                                            </DockPanel>
+                                                                            <ProgressBar Minimum="0" Maximum="100"
+                                                                                         Value="{Binding Percentage}"
+                                                                                         Height="6"
+                                                                                         Foreground="{Binding BarBrush}"
+                                                                                         Background="#0B1220"
+                                                                                         BorderThickness="0"/>
+                                                                        </StackPanel>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="optBorder" Property="Background" Value="{StaticResource BgSurfaceHover}"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Button.Template>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

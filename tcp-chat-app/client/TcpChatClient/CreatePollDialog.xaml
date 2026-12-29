@@ -1,0 +1,49 @@
+<Window x:Class="TcpChatClient.CreatePollDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Create Live Poll"
+        Width="440" Height="430"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="{StaticResource BgPrimary}"
+        Foreground="{StaticResource TextPrimary}">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="Create a Live Poll"
+                   FontSize="17" FontWeight="Bold"
+                   Foreground="{StaticResource TextPrimary}"/>
+
+        <TextBlock Grid.Row="1" Margin="0,12,0,4"
+                   Text="Question" FontSize="12" FontWeight="SemiBold"
+                   Foreground="{StaticResource TextSecondary}"/>
+
+        <TextBox x:Name="QuestionTextBox" Grid.Row="2" Height="34"/>
+
+        <DockPanel Grid.Row="3" Margin="0,14,0,6">
+            <TextBlock Text="Options (2 to 6)" FontSize="12" FontWeight="SemiBold"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+            <Button Content="+ Add Option" Style="{StaticResource SecondaryButton}"
+                    DockPanel.Dock="Right" HorizontalAlignment="Right"
+                    Padding="8,4" Click="AddOption_Click"/>
+        </DockPanel>
+
+        <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="OptionsPanel"/>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="Cancel" Style="{StaticResource SecondaryButton}"
+                    Width="90" Margin="0,0,8,0" Click="Cancel_Click"/>
+            <Button Content="Publish Poll" Style="{StaticResource PrimaryButton}"
+                    Width="115" Click="Create_Click"/>
+        </StackPanel>
+    </Grid>
+</Window>
